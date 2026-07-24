@@ -1,110 +1,173 @@
 // frontend/src/app/api/stocks/route.ts
+
 import { NextResponse } from "next/server";
 
-/**
- * VERIFIED SYMBOL → COMPANY NAME MAP
- * (Exact, official names — no knockoffs)
- */
+/*
+=====================================
+COMPANY MAP
+=====================================
+*/
+
 const COMPANY_MAP: Record<string, string> = {
   AAPL: "Apple Inc.",
   MSFT: "Microsoft Corporation",
-  GOOGL: "Alphabet Inc. (Class A)",
+  GOOGL: "Alphabet Inc.",
   AMZN: "Amazon.com, Inc.",
   TSLA: "Tesla, Inc.",
   NVDA: "NVIDIA Corporation",
   META: "Meta Platforms, Inc.",
+  AMD: "Advanced Micro Devices",
+  NFLX: "Netflix, Inc.",
+  INTC: "Intel Corporation",
+  JPM: "JPMorgan Chase & Co.",
+  BAC: "Bank of America",
+  GS: "Goldman Sachs",
+  XOM: "Exxon Mobil",
+  CVX: "Chevron",
+  UNH: "UnitedHealth Group",
+  PFE: "Pfizer",
+  WMT: "Walmart",
+  COST: "Costco",
+  DIS: "Disney",
 };
 
-const DEFAULT_SYMBOLS = Object.keys(COMPANY_MAP);
-const MAX_SYMBOLS_TO_FETCH = 5; // Alpha Vantage free tier safety
+/*
+=====================================
+DEFAULT STOCK LIST
+=====================================
+*/
 
-function parseGlobalQuote(data: any) {
-  const q = data?.["Global Quote"] ?? null;
-  if (!q) return null;
+const DEFAULT_SYMBOLS = Object.keys(COMPANY_MAP);
+
+/*
+=====================================
+PARSE ALPHA VANTAGE RESPONSE
+=====================================
+*/
+
+function parseAlphaQuote(data: any) {
+  const quote = data?.["Global Quote"];
+
+  if (!quote) return null;
+
+  const price = Number(quote["05. price"]);
+  const changePct = Number(
+    String(quote["10. change percent"] ?? "0").replace("%", "")
+  );
 
   return {
-    symbol: q["01. symbol"],
-    price: Number(q["05. price"]),
-    changePercent: Number(
-      String(q["10. change percent"] ?? "0").replace("%", "")
-    ),
+    price: isNaN(price) ? null : price,
+    change: isNaN(changePct) ? null : changePct / 100,
   };
 }
+
+/*
+=====================================
+FETCH STOCK PRICE
+=====================================
+*/
+
+async function fetchPrice(symbol: string, apiKey: string) {
+  try {
+    const url = `https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=${symbol}&apikey=${apiKey}`;
+
+    const res = await fetch(url);
+
+    if (!res.ok) return { price: null, change: null };
+
+    const data = await res.json();
+
+    return parseAlphaQuote(data) ?? { price: null, change: null };
+  } catch {
+    return { price: null, change: null };
+  }
+}
+
+/*
+=====================================
+FETCH AI ANALYSIS
+=====================================
+*/
+
+async function fetchAI(symbol: string) {
+  try {
+    const res = await fetch(`http://127.0.0.1:8000/predict/${symbol}`);
+
+    if (!res.ok) return null;
+
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/*
+=====================================
+MAIN API
+=====================================
+*/
 
 export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
+
     const symbolsParam = url.searchParams.get("symbols");
 
     const symbols = symbolsParam
-      ? symbolsParam
-          .split(",")
-          .map((s) => s.trim().toUpperCase())
-          .filter((s) => COMPANY_MAP[s])
+      ? symbolsParam.split(",").map((s) => s.trim().toUpperCase())
       : DEFAULT_SYMBOLS;
 
-    const apiKey = process.env.ALPHA_VANTAGE;
+    const alphaKey = process.env.ALPHA_VANTAGE;
 
-    // Development fallback (exact names preserved)
-    if (!apiKey) {
-      const mock = symbols.map((symbol, i) => ({
-        symbol,
-        name: COMPANY_MAP[symbol],
-        price: [232.14, 451.78, 172.49, 188.8, 241.74][i % 5],
-        change: [+0.84, -0.07, +0.08, +0.02, -0.13][i % 5],
-        note: "ALPHA_VANTAGE not set — mock data",
-      }));
-      return NextResponse.json({ stocks: mock });
-    }
+    /*
+    =====================================
+    FETCH DATA FOR EACH STOCK
+    =====================================
+    */
 
-    const toFetch = symbols.slice(0, MAX_SYMBOLS_TO_FETCH);
+    const stocks = await Promise.all(
+      symbols.map(async (symbol) => {
+        const name = COMPANY_MAP[symbol] ?? symbol;
 
-    const results = await Promise.all(
-      toFetch.map(async (symbol) => {
-        try {
-          const endpoint = `https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=${symbol}&apikey=${apiKey}`;
-          const res = await fetch(endpoint);
+        const [priceData, aiData] = await Promise.all([
+          alphaKey
+            ? fetchPrice(symbol, alphaKey)
+            : { price: null, change: null },
+          fetchAI(symbol),
+        ]);
 
-          if (!res.ok) {
-            throw new Error(`HTTP ${res.status}`);
-          }
+        return {
+          symbol,
+          name,
 
-          const data = await res.json();
-          const quote = parseGlobalQuote(data);
+          price: priceData.price,
+          change: priceData.change,
 
-          if (!quote) {
-            throw new Error("No quote data");
-          }
+          signal: aiData?.signal ?? null,
 
-          return {
-            symbol,
-            name: COMPANY_MAP[symbol], // ✅ EXACT COMPANY NAME
-            price: quote.price,
-            change: quote.changePercent,
-          };
-        } catch (err) {
-          return {
-            symbol,
-            name: COMPANY_MAP[symbol],
-            price: null,
-            change: null,
-            error: "Failed to fetch quote",
-          };
-        }
+          predicted_price: aiData?.forecast?.predicted_price ?? null,
+          expected_return: aiData?.forecast?.expected_return ?? null,
+
+          sentiment_score: aiData?.sentiment_score ?? null,
+
+          risk: aiData?.risk?.level ?? null,
+
+          monte_carlo: aiData?.monte_carlo ?? null,
+        };
       })
     );
 
     return NextResponse.json({
-      stocks: results,
-      fetched: results.length,
-      source: "Alpha Vantage",
-      note: `max ${MAX_SYMBOLS_TO_FETCH} symbols`,
+      stocks,
+      total: stocks.length,
+      source: "AlphaVantage + AI Engine",
     });
-  } catch (err) {
-    console.error("API /api/stocks error:", err);
+  } catch (error) {
+    console.error("Stock API Error:", error);
+
     return NextResponse.json(
       { error: "Internal server error" },
       { status: 500 }
     );
   }
-}
+}                 

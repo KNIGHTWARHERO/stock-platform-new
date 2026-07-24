@@ -7,7 +7,7 @@ import { LoginSchema } from "@/server/validators";
 import { sendSigninNotice } from "@/server/email";
 import { NextRequest } from "next/server";
 
-const authOptions = (req: NextRequest): NextAuthOptions => ({
+export const authOptions: NextAuthOptions = {
   adapter: PrismaAdapter(prisma),
   session: { strategy: "jwt" },
   providers: [
@@ -35,22 +35,19 @@ const authOptions = (req: NextRequest): NextAuthOptions => ({
   pages: {
     signIn: "/login",
   },
-  events: {
-    async signIn({ user }) {
-      // fire-and-forget login email
-      if (user?.email) {
-        const ip = req.headers.get("x-forwarded-for") || req.ip || undefined;
-        const ua = req.headers.get("user-agent") || undefined;
-        sendSigninNotice(user.email, ip, ua).catch(() => {});
-      }
-    },
-  },
   callbacks: {
     async session({ session, token }) {
       if (token.sub) {
         const u = await prisma.user.findUnique({
           where: { id: token.sub },
-          select: { id: true, email: true, name: true, phone: true, phoneVerifiedAt: true, kycs: { take: 1, orderBy: { updatedAt: "desc" } } }
+          select: {
+            id: true,
+            email: true,
+            name: true,
+            phone: true,
+            phoneVerifiedAt: true,
+            kycs: { take: 1, orderBy: { updatedAt: "desc" } },
+          },
         });
         if (u) {
           (session as any).user.id = u.id;
@@ -63,7 +60,7 @@ const authOptions = (req: NextRequest): NextAuthOptions => ({
     },
   },
   secret: process.env.NEXTAUTH_SECRET,
-});
+};
 
-const handler = (req: NextRequest, ctx: any) => NextAuth(authOptions(req));
+const handler = NextAuth(authOptions);
 export { handler as GET, handler as POST };

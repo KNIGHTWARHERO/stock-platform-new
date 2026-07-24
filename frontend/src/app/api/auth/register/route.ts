@@ -25,8 +25,7 @@ const resend = new Resend(process.env.RESEND_API_KEY);
 // --------------------
 // 3. Temporary Database (Replace with real DB)
 // --------------------
-const users: Array<RegisterRequest & { id: string; hashedPassword: string }> = [];
-
+const users: Array<Omit<RegisterRequest, "password"> & { id: string; hashedPassword: string }> = [];
 // --------------------
 // 4. Email Templates
 // --------------------
